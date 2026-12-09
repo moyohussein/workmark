@@ -1,0 +1,17 @@
+{
+  "name": "workmark",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Self-hostable video watermarking pipeline for Cloudflare Workers (R2 + Workflows + Containers + ffmpeg).",
+  "license": "MIT",
+  "workspaces": ["packages/*"],
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "build": "npm run build -w packages/encoder",
+    "typecheck": "npm run typecheck -w packages/encoder && npm run typecheck -w packages/worker",
+    "test": "npm run test -w packages/encoder && npm run test -w packages/worker",
+    "test:runtime": "npm run test:runtime -w packages/worker",
+    "dev:worker": "npm run dev -w packages/worker",
+    "deploy": "npm run deploy -w packages/worker"
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "workmark",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+
+  // Non-secret settings. Full reference: docs/CONFIGURATION.md
+  "vars": {
+    "R2_ACCOUNT_ID": "REPLACE_WITH_ACCOUNT_ID",
+    "R2_BUCKET_NAME": "workmark-videos",
+    "MAX_UPLOAD_BYTES": "524288000",
+    "MAX_DURATION_SEC": "120",
+    "DEFAULT_TEXT": "ID {userId}",
+    "WM_MAX_HEIGHT": "1080",
+    "WM_CRF": "23",
+    "WM_PRESET": "veryfast"
+    // "LOGO_KEY": "assets/logo.png",
+    // "LOCK_EGRESS": "true",
+    // "KEEP_RAW": "true"
+  },
+
+  "r2_buckets": [{ "binding": "VIDEOS", "bucket_name": "workmark-videos" }],
+  "kv_namespaces": [{ "binding": "JOBS", "id": "REPLACE_WITH_KV_NAMESPACE_ID" }],
+
+  "workflows": [
+    { "name": "workmark-watermark", "binding": "WATERMARK", "class_name": "WatermarkWorkflow" }
+  ],
+
+  "containers": [
+    {
+      "class_name": "Encoder",
+      "scheduling_policy": "default",
+      "image": "../encoder/Dockerfile",
+      "image_build_context": "../encoder",
+      "instance_type": "standard-3",
+      "max_instances": 5
+    }
+  ],
+  "durable_objects": { "bindings": [{ "name": "ENCODER", "class_name": "Encoder" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Encoder"] }]
+}

@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      # ffmpeg + font are needed by the end-to-end encoder test (it skips itself without them)
+      - name: Install ffmpeg and fonts
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - name: Run the Worker in real workerd (local KV/R2/Workflows, containers disabled)
+        run: npm run test:runtime -w packages/worker
+      - name: Bundle the Worker (no container build)
+        working-directory: packages/worker
+        run: npx wrangler deploy --dry-run --containers-rollout=none --outdir "$RUNNER_TEMP/worker-out"
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build encoder image
+        run: docker build --platform linux/amd64 -t workmark-encoder:ci packages/encoder
+      - name: Smoke test the image (health endpoint and ffmpeg present)
+        run: |
+          docker run -d --name enc -p 8080:8080 workmark-encoder:ci
+          for i in $(seq 1 20); do curl -fs localhost:8080/health && break || sleep 1; done
+          docker exec enc ffmpeg -version | head -1
+          docker exec enc test -f /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf
