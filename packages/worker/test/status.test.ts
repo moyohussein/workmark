@@ -8,8 +8,12 @@ describe("toJobView", () => {
     expect(toJobView("a", { status: "waiting" }).status).toBe("processing");
   });
   it("maps success with result and no internal fields", () => {
-    const v = toJobView("a", { status: "complete", output: { ok: true, outputBytes: 10, width: 2, height: 2, durationSec: 1 } });
-    expect(v).toEqual({ id: "a", status: "done", result: { outputBytes: 10, width: 2, height: 2, durationSec: 1 } });
+    const v = toJobView("a", { status: "complete", output: { ok: true, kind: "video", contentType: "video/mp4", outputBytes: 10, width: 2, height: 2, durationSec: 1 } });
+    expect(v).toEqual({ id: "a", status: "done", result: { kind: "video", contentType: "video/mp4", outputBytes: 10, width: 2, height: 2, durationSec: 1 } });
+  });
+  it("maps a photo result", () => {
+    const v = toJobView("a", { status: "complete", output: { ok: true, kind: "image", contentType: "image/webp", outputBytes: 9, width: 4, height: 3 } });
+    expect(v).toEqual({ id: "a", status: "done", result: { kind: "image", contentType: "image/webp", outputBytes: 9, width: 4, height: 3 } });
   });
   it("maps a structured failure", () => {
     const v = toJobView("a", { status: "complete", output: { ok: false, code: "duration_exceeded", message: "too long" } });

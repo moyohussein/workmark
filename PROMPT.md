@@ -16,9 +16,10 @@ Before you run it, replace the three `<PLACEHOLDERS>` in section 0.
 
 ## 1. Role and objective
 
-You are a senior engineer building an **open-source, self-hostable video watermarking pipeline that runs on
-Cloudflare Workers**. A user uploads a video straight to R2; the system returns an H.264 MP4 with a logo
-and/or per-user text watermark burned in. Quality bar: another engineer should be able to clone the repo,
+You are a senior engineer building an **open-source, self-hostable watermarking pipeline for photos and videos that
+runs on Cloudflare Workers**. A user uploads a photo or video straight to R2; the system returns a
+**web-ready** file with a logo and/or per-user text watermark burned in: photos become **WebP**, videos become
+**web-optimized H.264 MP4** small enough to play on a web page. Quality bar: another engineer should be able to clone the repo,
 deploy it in under 30 minutes, and trust what the documentation claims.
 
 ## 2. Working rules (read first)
@@ -66,8 +67,8 @@ All `/v1/*` routes require auth. Errors are `{ "error": { "code": string, "messa
 | `GET /healthz` | No auth. `{ "ok": true }` |
 | `POST /v1/uploads` | Optional body `{ "text": string }` (template with `{userId}`, `{jobId}`, `{date}`). Creates the job, KV record, and a presigned PUT for `raw/<uuid>`. `201` `{ id, upload: { method, url, expiresInSec, maxBytes } }`. `400` if there is nothing to render (no text and no logo) |
 | `POST /v1/jobs/:id/complete` | `HEAD` the upload. `409 upload_missing` if absent; `413` and delete the object if over `MAX_UPLOAD_BYTES`. Otherwise `Workflow.create({ id })`. **Idempotent.** `202` with the job view |
-| `GET /v1/jobs/:id` | Job view: `status` ∈ `awaiting_upload, queued, processing, done, failed`; `result` when done; `error: {code,message}` when failed |
-| `GET /v1/jobs/:id/download` | `409 not_ready` unless done; else presigned GET for `out/<uuid>.mp4` |
+| `GET /v1/jobs/:id` | Job view: `status` ∈ `awaiting_upload, queued, processing, done, failed`; `result: { kind: "video"\|"image", contentType, outputBytes, width, height, durationSec? }` (OUTPUT size) when done; `error: {code,message}` when failed |
+| `GET /v1/jobs/:id/download` | `409 not_ready` unless done; else `{ kind, contentType, url (presigned GET for out/<uuid>.mp4 or .webp by kind), expiresInSec, publicUrl? }`. `publicUrl` only when `PUBLIC_BASE_URL` (https, no query) is set |
 
 Other requirements: job ids must match a UUID regex before touching any key; another user's job is `404`
 (indistinguishable from not found); JSON bodies are size-capped; `500` responses never leak internals.
@@ -75,7 +76,8 @@ Other requirements: job ids must match a UUID regex before touching any key; ano
 ### 4.2 Workflow
 
 1. `validate-upload`: `head` the raw object; `NonRetryableError("upload_missing" | "input_too_large")`.
-2. `encode` (retries: limit 3, 30 s, exponential; timeout 15 min): presign fresh GET(raw), PUT(out), GET(logo)
+2. `encode` (retries: limit 3, 30 s, exponential; timeout 15 min): presign fresh GET(raw), **two** PUTs
+   (`out/<id>.mp4` and `out/<id>.webp`; the kind is only known after the container probes the file), GET(logo)
    inside the step, POST to the container, map responses: `ok` → result; `retryable === false` →
    `NonRetryableError(code)`; anything else → throw to retry.
 3. `cleanup-raw`: delete the raw object unless `KEEP_RAW=true`. Failed jobs keep it.
@@ -85,16 +87,33 @@ Other requirements: job ids must match a UUID regex before touching any key; ano
 ### 4.3 Encoder service (`packages/encoder`)
 
 Dependency-free Node HTTP server. `GET /health`; `POST /watermark` with JSON
-`{ inputUrl, outputUrl, logoUrl?, text?, options, limits: { maxInputBytes, maxDurationSec } }`.
+`{ inputUrl, outputUrls: { video, image }, logoUrl?, text?, options: { video, image, logo, text }, limits: { maxInputBytes, maxImageBytes, maxDurationSec } }`.
 
-Pipeline: validate request → stream-download input with a byte cap (refuse redirects) → `ffprobe`
-(dimensions corrected for rotation, duration, audio) → enforce duration and max-pixel limits → download and
-sanity-check the logo (≤ 2 MB, decodable image) → write text to a file → build filter graph → run ffmpeg →
-PUT the result with an explicit `Content-Length` → delete the temp dir in `finally`.
+Pipeline: validate request → stream-download input with a byte cap (refuse redirects) → `ffprobe` and
+**classify by content, never by name**: format `image2` or `*_pipe` = photo; `svg`/`svg_pipe` = reject;
+streams flagged `attached_pic` do not count as video; everything else with a video stream = video (animated GIF
+becomes MP4) → enforce limits (photo: `maxImageBytes`; video: duration; both: max pixels) → download and
+sanity-check the logo (≤ 2 MB, ≤ 4096×4096 px, decodable) → write text to a file → build filter graph →
+run ffmpeg → PUT the result to the matching output URL with an explicit `Content-Length` → delete the temp dir.
+
+**Photos:** read the JPEG EXIF orientation with our **own parser** (`exif.ts`; ffmpeg's behaviour differs by
+version: 6.1 rotates, a 2018 build does not), pass `-noautorotate` and apply `hflip/vflip/transpose` ourselves
+(orientation 2..8 → `hflip`, `hflip,vflip`, `vflip`, `transpose=0`, `transpose=1`, `transpose=3`, `transpose=2`);
+swap the probed dimensions for orientations 5–8; scale with lanczos so the longest edge ≤ `maxEdge` (never
+upscale, never above 16383); encode `libwebp` lossy at `quality`, `-frames:v 1`, transparency preserved.
+
+**Video (web-optimized):** cap fps (`fps=N` only if the source is faster), downscale to `maxHeight`, H.264 High
+`yuv420p`, `-crf`, `-maxrate`/`-bufsize` (bufsize = 2 s of maxrate), GOP ≈ 2 s, AAC-LC stereo 128k, `+faststart`.
+Peak bitrate = per-height cap (≤360: 600, ≤480: 1000, ≤720: 2500, ≤1080: 4500, ≤1440: 8000, else 14000 kbit/s)
+or the override, **lowered so the file fits `maxOutputBytes`**:
+`(bytes × 0.92 × 8/1000 − audio_kbps × duration) / (duration + 2)`, floored at 250 kbit/s. The `+ 2` is the VBV
+buffer; omitting it makes short clips overshoot the budget (this was a real bug). Video display-matrix
+rotation stays on ffmpeg's autorotate. Strip metadata on both kinds.
 
 Responses: `200 { ok: true, durationSec, width, height, inputBytes, outputBytes }`; errors
 `{ ok: false, code, message, retryable }` with `400/422` (not retryable), `502/500` (retryable), `503 busy`.
-One job at a time per container (`busy` otherwise). On `SIGTERM`, finish the running job and exit.
+Response includes `kind`, `contentType`, and the OUTPUT `width`/`height`. One job at a time per container
+(`busy` otherwise), claimed when the request arrives (before reading its body). On `SIGTERM`, finish the running job and exit.
 
 **Filter graph** (logo and text optional, at least one required; final label `[vout]`):
 
@@ -112,9 +131,12 @@ yuv420p -c:a aac -b:a 128k -movflags +faststart`. Nine positions: `{top,center,b
 
 ### 4.4 Configuration (env vars, all strings, validated, fail loudly)
 
-`MAX_UPLOAD_BYTES` (500 MB), `MAX_DURATION_SEC` (120), `PRESIGN_TTL_SEC` (900), `DEFAULT_TEXT`
-(`ID {userId}`), `LOGO_KEY`, `KEEP_RAW`, `LOCK_EGRESS`, `WM_MAX_HEIGHT` (1080; `0`/`none` = source),
-`WM_CRF` (23, 16–35), `WM_PRESET` (`veryfast`), `WM_LOGO_POSITION` / `WM_LOGO_OPACITY` / `WM_LOGO_SCALE`,
+`MAX_UPLOAD_BYTES` (500 MB), `MAX_IMAGE_BYTES` (25 MiB), `MAX_DURATION_SEC` (120), `PRESIGN_TTL_SEC` (900),
+`DEFAULT_TEXT` (`ID {userId}`), `LOGO_KEY`, `KEEP_RAW`, `LOCK_EGRESS`, `PUBLIC_BASE_URL`;
+video: `WM_MAX_HEIGHT` (1080), `WM_MAX_FPS` (30), `WM_VIDEO_MAX_KBPS` (auto), `VIDEO_MAX_OUTPUT_BYTES`
+(40 MiB), `WM_CRF` (24, 16–35), `WM_PRESET` (`veryfast`); photos: `WM_IMAGE_MAX_EDGE` (2048, 64–16383),
+`WM_WEBP_QUALITY` (80). `0`/`none`/`off`/`auto` switch an optional cap off.
+`WM_LOGO_POSITION` / `WM_LOGO_OPACITY` / `WM_LOGO_SCALE`,
 `WM_TEXT_POSITION` / `WM_TEXT_OPACITY` / `WM_TEXT_SIZE`. Secrets: `API_KEY` (≥ 16 chars),
 `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`. Vars: `R2_ACCOUNT_ID`, `R2_BUCKET_NAME`. Bounds are documented
 in `docs/CONFIGURATION.md` and enforced identically by the Worker and the encoder (a contract test proves it).
@@ -124,8 +146,8 @@ in `docs/CONFIGURATION.md` and enforced identically by the Worker and the encode
 ```
 packages/worker/   src/{index,workflow,encoder,config,auth,presign,status,text,keys,http,env,types}.ts
                    test/*.test.ts (+ stubs for cloudflare:* modules), wrangler.jsonc, .dev.vars.example
-packages/encoder/  src/{server,job,ffmpeg,probe,transfer,validate,config,errors,types}.ts
-                   test/{ffmpeg,validate,e2e,contract}.test.ts, Dockerfile, .dockerignore
+packages/encoder/  src/{server,job,ffmpeg,probe,exif,transfer,validate,config,errors,types}.ts
+                   test/{ffmpeg,exif,validate,e2e,contract}.test.ts, test/fixtures/o1..o8.jpg (EXIF 1–8), Dockerfile
 docs/              ARCHITECTURE API CONFIGURATION DEPLOYMENT SECURITY COSTS LIMITATIONS TROUBLESHOOTING ROADMAP
 examples/scripts/smoke-test.sh
 .github/           workflows/ci.yml, ISSUE_TEMPLATE/*, PULL_REQUEST_TEMPLATE.md, dependabot.yml
@@ -140,6 +162,8 @@ root               README LICENSE CONTRIBUTING CODE_OF_CONDUCT SECURITY CHANGELO
 - Every number reaching the filter graph is range-validated; every enum is allow-listed.
 - Encoder URLs: `https` only (`http` only when `ALLOW_INSECURE_URLS=1`), no credentials, **exact allow-listed
   host** (the account's R2 endpoint), no redirects. Test with `169.254.169.254` and look-alike hostnames.
+- **SVG is rejected** (this ffmpeg can render it and SVG can reference other files). Photos and logos are
+  decompression-bomb checked by pixel count.
 - Constant-time API key comparison; refuse keys under 16 characters; `x-user-id` matches `[A-Za-z0-9_.@-]{1,64}`.
 - Size limit enforced in three places (API, Workflow, streaming download). Duration and pixel limits via ffprobe.
 - Container runs as a non-root user; temp dirs removed in `finally`; errors mapped to a fixed public set.
@@ -151,7 +175,7 @@ root               README LICENSE CONTRIBUTING CODE_OF_CONDUCT SECURITY CHANGELO
 Work in order. Do not start a phase until the previous one's checks pass.
 
 **Phase A: Verify the repo locally**
-- `npm install && npm run typecheck && npm test` all green. Report test counts (95 at the time of writing: 47 encoder, 48 worker).
+- `npm install && npm run typecheck && npm test` all green. Report test counts (154 at the time of writing: 95 encoder, 59 worker).
 - `npm run test:runtime -w packages/worker` passes (needs `jq` and `ffmpeg`).
 - `cd packages/worker && npx wrangler deploy --dry-run --containers-rollout=none --outdir /tmp/out` succeeds.
 - If Docker is available: `docker build --platform linux/amd64 packages/encoder`, run it, hit `/health`, and
@@ -173,9 +197,13 @@ Record each result in `docs/LIMITATIONS.md` (verified / disproved / still unknow
 
 **Phase C: Deploy and smoke test** (needs my approval and credentials; show each command first)
 - Follow `docs/DEPLOYMENT.md` literally. Every place where it is wrong or unclear, fix the doc.
-- Run `examples/scripts/smoke-test.sh` with: a 720p clip, a 4K clip near 300 MB, a file that is not a video,
-  an over-limit duration, and an oversize upload. Expected: done, done, `invalid_media`, `duration_exceeded`,
-  `413`. Record timings and measured cost; update `docs/COSTS.md` with real numbers.
+- Run `examples/scripts/smoke-test.sh` with: a 720p clip, a 4K clip near 300 MB (confirm the output is far
+  smaller and under `VIDEO_MAX_OUTPUT_BYTES`), a phone JPEG with EXIF orientation 6 (confirm it is upright),
+  a transparent PNG (confirm transparency survives), a HEIC file, a file that is not media, an over-limit
+  duration, and an oversize upload. Expected: done, done, done, done, `invalid_media`, `invalid_media`,
+  `duration_exceeded`, `413`. Open every output in a browser (`<video>` / `<img>`).
+- Confirm the built image has `libx264`, `libwebp` and `aac` encoders, and compare ffmpeg 5.1's output with the
+  tests' expectations (the suite was run on ffmpeg 6.1 and on a 2018 build, not on 5.1 itself). Record timings and measured cost; update `docs/COSTS.md` with real numbers.
 - Visually check output: logo placement, text legibility, audio kept, plays in a browser, correct rotation
   for a portrait phone clip.
 
@@ -195,6 +223,16 @@ in front of the Workflow; persist terminal results in KV; HMAC-signed webhooks; 
   non-leaky 500s.
 - Workflow tests with a fake `step` and fake container: success, missing upload, oversize, non-retryable
   encoder error, retryable failure, `KEEP_RAW`.
+- **Photo tests with real ffmpeg**: JPEG→WebP with downscale and visible logo; EXIF orientation 1–8 verified
+  by decoding the output and classifying the four quadrant colours against **Pillow's** `exif_transpose`
+  ground truth (fixtures are checked in); logo sized from the displayed width of a rotated photo; PNG alpha
+  preserved; lossless PNG→much smaller WebP; SVG, cover art and oversize photos rejected.
+- **Web-video tests**: 60→30 fps and 25 fps untouched; moov before mdat; stereo AAC; a high-entropy clip
+  lands under `maxOutputBytes` (no fudge factor); without a budget it stays under `maxrate×(duration+2 s)`;
+  animated GIF becomes MP4. Note ffmpeg 6.1 writes moov first by default, so also run the suite against an
+  older ffmpeg (`FFMPEG_PATH`) to prove the flag matters.
+- **Mutation-check** your tests: reintroduce each bug (swap two EXIF cases, drop `-noautorotate`, drop the
+  `+2` in the budget, write photos to the video URL, remove the SVG check…) and confirm a test fails.
 - **End-to-end test with real ffmpeg**: generate a clip with `lavfi`, run the full job against a local stub
   server, then `ffprobe` the output (h264, yuv420p, expected size, audio present) and **decode a frame to
   prove the logo is visible**. Also cover text-only, oversize, over-duration, non-media, missing input, and

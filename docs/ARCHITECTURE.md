@@ -8,7 +8,7 @@
 | **WatermarkWorkflow** (`workflow.ts`) | Cloudflare Workflows | Durable steps: validate upload, encode, clean up. Retries and failure mapping |
 | **Encoder class** (`encoder.ts`) | Durable Object + Container | Starts one container instance per job and proxies requests to it |
 | **Encoder service** (`packages/encoder`) | Container (Node + ffmpeg) | Download, probe, enforce limits, encode, upload |
-| **R2** | Storage | `raw/<id>` uploads, `out/<id>.mp4` results, optional `assets/logo.png` |
+| **R2** | Storage | `raw/<id>` uploads, `out/<id>.mp4` (video) or `out/<id>.webp` (photo) results, optional `assets/logo.png` |
 | **KV** | Storage | One immutable record per job (owner, watermark text). 7 day TTL |
 
 ## Data flow
@@ -55,7 +55,48 @@ mode is on the roadmap.
 **Input is untrusted at every layer.** The Worker validates and templates the text; the encoder
 re-validates every field. See `docs/SECURITY.md`.
 
-## ffmpeg pipeline
+## Photos and videos
+
+The client never says what it is uploading. The container reads the file with `ffprobe` and decides:
+
+| ffprobe format | Treated as |
+|---|---|
+| `image2` (JPEG), `*_pipe` (PNG, WebP, BMP, TIFF…) | **photo** → WebP |
+| `svg`, `svg_pipe` | rejected (this ffmpeg can render SVG, which can reference other files) |
+| anything else with a real video stream (MP4, MOV, MKV, GIF…) | **video** → H.264 MP4 |
+| cover art in an audio file (`attached_pic`), audio-only | rejected |
+
+Because the kind is only known inside the container, the Workflow presigns **two** output targets
+(`out/<id>.mp4` and `out/<id>.webp`) and the encoder writes whichever applies. The result it returns carries
+`kind` and `contentType`, which is how `/download` knows which key to hand out.
+
+## Photo pipeline
+
+```
+read EXIF orientation (own parser) → [0:v] orientation filters → scale (lanczos, longest edge ≤ max)
+→ logo overlay → drawtext → libwebp (lossy, quality N) → out/<id>.webp
+```
+
+EXIF orientation is parsed in `packages/encoder/src/exif.ts` and applied with explicit `hflip`/`vflip`/`transpose`
+filters, with ffmpeg's own autorotate switched off (`-noautorotate`). This is deliberate: ffmpeg 6.1 rotates
+JPEGs by their EXIF tag, a 2018 build does not, and Debian's 5.1 (used in the image) is somewhere in between.
+Doing it ourselves gives the same result everywhere. The mapping is tested for all eight orientations
+against Pillow's output. Transparency (PNG) is preserved in the WebP.
+
+## Video pipeline (web-optimized)
+
+```
+[0:v] fps cap (if the source is faster) → scale (≤ max height, even size)
+→ logo overlay → drawtext → libx264 (High, crf, peak-bitrate cap) + AAC stereo → faststart MP4
+```
+
+The peak bitrate comes from the output height, lowered when needed so the whole file fits
+`VIDEO_MAX_OUTPUT_BYTES`. Rate control uses a VBV buffer of two seconds, which can spend extra bits on top
+of the steady rate, so the budget formula divides by `duration + 2 s` rather than just `duration`
+(this matters for short clips and is covered by a test). Video rotation (display matrix) is left to ffmpeg's
+autorotate; that is also tested.
+
+## ffmpeg filter graph
 
 ```
 [0:v] scale (downscale to maxHeight, or force even dimensions) → [base]
@@ -65,9 +106,9 @@ re-validates every field. See `docs/SECURITY.md`.
 → [vout]
 ```
 
-Encode: `libx264`, configurable preset and CRF, `yuv420p`, AAC audio at 128 kbps, `+faststart`, source
-metadata stripped (`-map_metadata -1`; removes GPS and device tags). Logo size and text size are computed
-in code from the probed (and rotation-corrected) dimensions, so filter expressions stay simple and testable.
+Logo size and text size are computed in code from the **output** dimensions (after rotation correction and
+downscaling), so filter expressions stay simple and testable. Source metadata is stripped from both kinds of
+output (`-map_metadata -1`: GPS, device tags). Colour profiles are not carried over; see `docs/LIMITATIONS.md`.
 
 ## Scheduling policy
 

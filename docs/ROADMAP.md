@@ -11,6 +11,10 @@ Direction, not promises. Open an issue to discuss or to pick something up.
 - Warm container pool mode to avoid a cold start per job
 - Deployment guide verified on a clean account; "Deploy to Cloudflare" button
 
+- Keep or convert colour profiles on photos (convert Display P3 to sRGB rather than dropping the profile)
+- Poster frame (WebP) for each video, for `<video poster>`
+- HEIC/AVIF input support (needs a decoder the image can rely on)
+
 ## v0.3 – scale and flexibility
 - **External encoder backend**: a pull worker for Hetzner/Fly/GPU hosts that reads jobs and talks to R2 over
   the S3 API, for steady high volume

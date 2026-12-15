@@ -34,6 +34,13 @@ missing, so a bare checkout still passes. CI installs both, so it always runs th
 | `docs/` | Documentation |
 | `examples/` | Smoke test script |
 
+### Test fixtures
+
+`packages/encoder/test/fixtures/o1.jpg … o8.jpg` are 64×32 JPEGs with EXIF orientation 1–8 and four coloured
+quadrants (red, green, blue, yellow). The expected result for each orientation comes from Pillow's
+`ImageOps.exif_transpose`, written into `test/e2e.test.ts`. If you ever regenerate them, re-derive that table
+from Pillow rather than from this code.
+
 ## Making changes
 
 1. Open an issue first for anything bigger than a bug fix, so we can agree on direction.

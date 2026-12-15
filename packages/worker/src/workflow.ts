@@ -5,7 +5,7 @@ import { loadConfig } from "./config";
 import type { Env } from "./env";
 import { inputKey, outputKey } from "./keys";
 import { presign } from "./presign";
-import type { WorkflowParams, WorkflowResult } from "./types";
+import type { MediaKind, WorkflowParams, WorkflowResult } from "./types";
 
 /** Error codes that are safe and useful to show to API clients. */
 const PUBLIC_ERRORS: Record<string, string> = {
@@ -28,9 +28,11 @@ function toPublicError(e: unknown): { code: string; message: string } {
 
 interface EncoderOk {
   ok: true;
-  durationSec: number;
+  kind: MediaKind;
+  contentType: string;
   width: number;
   height: number;
+  durationSec?: number;
   outputBytes: number;
 }
 interface EncoderFail {
@@ -44,7 +46,6 @@ export class WatermarkWorkflow extends WorkflowEntrypoint<Env, WorkflowParams> {
     const { jobId, text } = event.payload;
     const cfg = loadConfig(this.env as unknown as Record<string, string | undefined>);
     const inKey = inputKey(jobId);
-    const outKey = outputKey(jobId);
 
     try {
       await step.do("validate-upload", async () => {
@@ -60,9 +61,11 @@ export class WatermarkWorkflow extends WorkflowEntrypoint<Env, WorkflowParams> {
         async () => {
           // Presign inside the step so every retry gets fresh URLs.
           const ttl = 3600;
-          const [inputUrl, outputUrl, logoUrl] = await Promise.all([
+          // The kind of file is only known after the container probes it, so offer a target for each.
+          const [inputUrl, videoUrl, imageUrl, logoUrl] = await Promise.all([
             presign(this.env, "GET", inKey, ttl),
-            presign(this.env, "PUT", outKey, ttl),
+            presign(this.env, "PUT", outputKey(jobId, "video"), ttl),
+            presign(this.env, "PUT", outputKey(jobId, "image"), ttl),
             cfg.logoKey ? presign(this.env, "GET", cfg.logoKey, ttl) : Promise.resolve(undefined),
           ]);
 
@@ -71,11 +74,15 @@ export class WatermarkWorkflow extends WorkflowEntrypoint<Env, WorkflowParams> {
             headers: { "content-type": "application/json" },
             body: JSON.stringify({
               inputUrl,
-              outputUrl,
+              outputUrls: { video: videoUrl, image: imageUrl },
               logoUrl,
               text: text || undefined,
               options: cfg.options,
-              limits: { maxInputBytes: cfg.maxUploadBytes, maxDurationSec: cfg.maxDurationSec },
+              limits: {
+                maxInputBytes: cfg.maxUploadBytes,
+                maxImageBytes: cfg.maxImageBytes,
+                maxDurationSec: cfg.maxDurationSec,
+              },
             }),
           });
           const body = (await res.json().catch(() => null)) as EncoderOk | EncoderFail | null;
@@ -96,10 +103,12 @@ export class WatermarkWorkflow extends WorkflowEntrypoint<Env, WorkflowParams> {
 
       return {
         ok: true,
+        kind: encoded.kind,
+        contentType: encoded.contentType,
         outputBytes: encoded.outputBytes,
         width: encoded.width,
         height: encoded.height,
-        durationSec: encoded.durationSec,
+        ...(encoded.durationSec !== undefined ? { durationSec: encoded.durationSec } : {}),
       };
     } catch (e) {
       // Return (rather than throw) so the instance completes with a structured, sanitized failure.

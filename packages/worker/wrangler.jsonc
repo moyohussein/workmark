@@ -8,21 +8,28 @@
 
   // Non-secret settings. Full reference: docs/CONFIGURATION.md
   "vars": {
-    "R2_ACCOUNT_ID": "REPLACE_WITH_ACCOUNT_ID",
+    "R2_ACCOUNT_ID": "b3d083010e29d9f7482db0f549d3de72",
     "R2_BUCKET_NAME": "workmark-videos",
     "MAX_UPLOAD_BYTES": "524288000",
     "MAX_DURATION_SEC": "120",
     "DEFAULT_TEXT": "ID {userId}",
     "WM_MAX_HEIGHT": "1080",
-    "WM_CRF": "23",
+    "WM_CRF": "24",
     "WM_PRESET": "veryfast"
+    // Video (web optimization), photo (WebP) and public-URL settings. Defaults shown; see docs/CONFIGURATION.md
+    // "WM_MAX_FPS": "30",
+    // "VIDEO_MAX_OUTPUT_BYTES": "41943040",
+    // "WM_IMAGE_MAX_EDGE": "2048",
+    // "WM_WEBP_QUALITY": "80",
+    // "MAX_IMAGE_BYTES": "26214400",
+    // "PUBLIC_BASE_URL": "https://media.example.com",
     // "LOGO_KEY": "assets/logo.png",
     // "LOCK_EGRESS": "true",
     // "KEEP_RAW": "true"
   },
 
   "r2_buckets": [{ "binding": "VIDEOS", "bucket_name": "workmark-videos" }],
-  "kv_namespaces": [{ "binding": "JOBS", "id": "REPLACE_WITH_KV_NAMESPACE_ID" }],
+  "kv_namespaces": [{ "binding": "JOBS", "id": "73806153c0b348979a8a4ddfd7fd2560" }],
 
   "workflows": [
     { "name": "workmark-watermark", "binding": "WATERMARK", "class_name": "WatermarkWorkflow" }
@@ -39,5 +46,20 @@
     }
   ],
   "durable_objects": { "bindings": [{ "name": "ENCODER", "class_name": "Encoder" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Encoder"] }]
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Encoder"] }],
+
+  // Rate-limit /v1/uploads: max requests per user per period.
+  // Period is fixed at 60 s (Cloudflare enforces 10 | 60).
+  "ratelimits": [
+    {
+      "name": "UPLOAD_RATE_LIMITER",
+      "namespace_id": "",
+      "simple": { "limit": 5, "period": 60 }
+    },
+    {
+      "name": "COMPLETE_RATE_LIMITER",
+      "namespace_id": "",
+      "simple": { "limit": 3, "period": 60 }
+    }
+  ]
 }

@@ -24,6 +24,7 @@ contain or redistribute their binaries.**
 |---|---|---|
 | FFmpeg (Debian build) | Debian's build enables libx264, which makes the combined binary **GPL** (v2 or later) | See below |
 | x264 (libx264) | GPL-2.0-or-later | H.264 encoder |
+| libwebp (linked into Debian's ffmpeg) | BSD-3-Clause | WebP encoder for photos |
 | DejaVu fonts (`fonts-dejavu-core`) | Bitstream Vera license + public domain additions (free to use and redistribute) | Text watermark font |
 | Node.js | MIT | Encoder runtime |
 

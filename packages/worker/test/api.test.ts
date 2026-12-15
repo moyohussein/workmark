@@ -132,11 +132,39 @@ describe("job lifecycle", () => {
     await call(h.env, "POST", `/v1/jobs/${id}/complete`);
     expect((await call(h.env, "GET", `/v1/jobs/${id}/download`)).status).toBe(409);
 
-    h.wf.instances.set(id, { status: "complete", output: { ok: true, outputBytes: 9, width: 2, height: 2, durationSec: 1 } });
+    h.wf.instances.set(id, { status: "complete", output: { ok: true, kind: "video", contentType: "video/mp4", outputBytes: 9, width: 2, height: 2, durationSec: 1 } });
     const res = await call(h.env, "GET", `/v1/jobs/${id}/download`);
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { url: string };
+    const body = (await res.json()) as { url: string; kind: string; contentType: string; publicUrl?: string };
     expect(new URL(body.url).pathname).toBe(`/bucket/out/${id}.mp4`);
+    expect([body.kind, body.contentType]).toEqual(["video", "video/mp4"]);
+    expect(body.publicUrl).toBeUndefined(); // not configured
+  });
+
+  it("download serves a photo as WebP", async () => {
+    const h = makeEnv();
+    const id = await newJob(h);
+    h.wf.instances.set(id, { status: "complete", output: { ok: true, kind: "image", contentType: "image/webp", outputBytes: 9, width: 800, height: 600 } });
+    const body = (await (await call(h.env, "GET", `/v1/jobs/${id}/download`)).json()) as { url: string; kind: string; contentType: string };
+    expect(new URL(body.url).pathname).toBe(`/bucket/out/${id}.webp`);
+    expect([body.kind, body.contentType]).toEqual(["image", "image/webp"]);
+  });
+
+  it("adds a permanent publicUrl for web pages when PUBLIC_BASE_URL is set", async () => {
+    const h = makeEnv({ PUBLIC_BASE_URL: "https://media.example.com/" });
+    const id = await newJob(h);
+    h.wf.instances.set(id, { status: "complete", output: { ok: true, kind: "image", contentType: "image/webp", outputBytes: 9, width: 8, height: 6 } });
+    const body = (await (await call(h.env, "GET", `/v1/jobs/${id}/download`)).json()) as { publicUrl: string };
+    expect(body.publicUrl).toBe(`https://media.example.com/out/${id}.webp`);
+  });
+
+  it("job view for a finished photo carries kind and size", async () => {
+    const h = makeEnv();
+    const id = await newJob(h);
+    h.wf.instances.set(id, { status: "complete", output: { ok: true, kind: "image", contentType: "image/webp", outputBytes: 9, width: 800, height: 600 } });
+    expect(await (await call(h.env, "GET", `/v1/jobs/${id}`)).json()).toEqual({
+      id, status: "done", result: { kind: "image", contentType: "image/webp", outputBytes: 9, width: 800, height: 600 },
+    });
   });
 
   it("hides other users' jobs behind 404", async () => {
@@ -160,5 +188,30 @@ describe("job lifecycle", () => {
     const res = await call(h.env, "POST", "/v1/uploads", { body: {} });
     expect(res.status).toBe(500);
     expect(JSON.stringify(await res.json())).not.toContain("banana");
+  });
+});
+
+describe("POST /v1/uploads — rate limiting", () => {
+  it("rejects with 429 after the configured limit", async () => {
+    const { env } = makeEnv();
+    // Limit hits exactly at 5 (default FakeRateLimiter limit is 5)
+    for (let i = 0; i < 5; i++) {
+      expect((await call(env, "POST", "/v1/uploads", { body: { text: "test" } })).status).toBe(201);
+    }
+    const res = await call(env, "POST", "/v1/uploads", { body: { text: "over" } });
+    expect(res.status).toBe(429);
+    const body = await res.json() as { error: { code: string; message: string } };
+    expect(body.error.code).toBe("rate_limit_exceeded");
+  });
+
+  it("has independent counters per user", async () => {
+    const { env } = makeEnv();
+    // Exhaust the first user
+    for (let i = 0; i < 5; i++) {
+      await call(env, "POST", "/v1/uploads", { headers: authHeaders("user-a"), body: { text: "a" } });
+    }
+    // Second user still gets through
+    const res = await call(env, "POST", "/v1/uploads", { headers: authHeaders("user-b"), body: { text: "b" } });
+    expect(res.status).toBe(201);
   });
 });

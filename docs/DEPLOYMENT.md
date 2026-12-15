@@ -99,11 +99,25 @@ Do these before real traffic (details in `docs/SECURITY.md`):
 - [ ] **R2 lifecycle rules.** Expire `raw/` after 1 day and `out/` after your retention period (dashboard →
       bucket → Settings → Object lifecycle rules). Failed jobs keep their raw upload, and nothing else
       deletes old results
-- [ ] **Rate limit** `/v1/uploads` (Cloudflare WAF rate limiting rules, or the Workers Rate Limiting binding)
+- [x] **Rate limit** `/v1/uploads` — per-user upload gate (5 req / 60 s) plus a stricter encode gate on `/v1/jobs/:id/complete` (3 req / 60 s). Tune limits in `wrangler.jsonc`.
 - [ ] **Restrict the Worker URL** or put it on a custom domain behind your own network controls
 - [ ] **CORS on the bucket** if browsers upload directly (below)
 - [ ] Consider `LOCK_EGRESS=true` once the pipeline is confirmed working
 - [ ] Set up alerts on Worker errors and container failures
+
+### Serving results on a web page (optional)
+
+Presigned download links expire. To embed results permanently, give the bucket a public address and tell the
+Worker about it:
+
+1. Dashboard → R2 → your bucket → **Settings** → **Custom domains** → connect a domain such as
+   `media.example.com`. (Avoid the public `r2.dev` URL for production; it is rate-limited and meant for testing.)
+2. Add `"PUBLIC_BASE_URL": "https://media.example.com"` to `vars` in `wrangler.jsonc` and redeploy.
+3. `/download` now also returns `publicUrl` (for example `https://media.example.com/out/<id>.webp`).
+
+Remember that **everything in the bucket under that domain becomes public**, including `raw/` uploads if you keep
+them. Either put results in their own bucket, restrict the custom domain with a Cloudflare rule to the `/out/`
+path, or use option 2 from `docs/API.md` (copy results to your own storage).
 
 ### CORS for direct browser uploads
 

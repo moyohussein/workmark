@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end smoke test: upload → process → download.
+# End-to-end smoke test: upload → process → download. Works for videos and photos.
 #
 #   WORKMARK_URL=https://workmark.you.workers.dev WORKMARK_API_KEY=... ./smoke-test.sh video.mp4
 #
@@ -8,11 +8,10 @@ set -euo pipefail
 
 : "${WORKMARK_URL:?set WORKMARK_URL}"
 : "${WORKMARK_API_KEY:?set WORKMARK_API_KEY}"
-FILE="${1:?usage: smoke-test.sh <video-file>}"
+FILE="${1:?usage: smoke-test.sh <video-or-photo-file>}"
 USER_ID="${USER_ID:-smoke-test}"
 DEFAULT_TEXT='ID {userId} {date}'   # single-quoted: braces must reach the API untouched
 TEXT="${TEXT:-$DEFAULT_TEXT}"
-OUT="${OUT:-watermarked.mp4}"
 TIMEOUT_SEC="${TIMEOUT_SEC:-900}"
 
 [ -f "$FILE" ] || { echo "file not found: $FILE" >&2; exit 1; }
@@ -50,7 +49,12 @@ while true; do
 done
 jq -c .result <<<"$view"
 
-echo "5/5 downloading result to $OUT…"
-dl=$(curl -fsS "${auth[@]}" "$base/v1/jobs/$id/download" | jq -r .url)
-curl -fS --progress-bar -o "$OUT" "$dl"
+dlinfo=$(curl -fsS "${auth[@]}" "$base/v1/jobs/$id/download")
+kind=$(jq -r .kind <<<"$dlinfo")
+ext=mp4; [ "$kind" = "image" ] && ext=webp
+OUT="${OUT:-watermarked.$ext}"
+echo "5/5 downloading the $kind ($(jq -r .contentType <<<"$dlinfo")) to $OUT…"
+curl -fS --progress-bar -o "$OUT" "$(jq -r .url <<<"$dlinfo")"
+[ "$(jq -r '.publicUrl // empty' <<<"$dlinfo")" ] && echo "public URL: $(jq -r .publicUrl <<<"$dlinfo")"
+echo "input $(stat -c %s "$FILE") bytes → output $(stat -c %s "$OUT") bytes"
 echo "OK → $OUT"

@@ -1,7 +1,11 @@
 # Workmark
 
-A self-hostable **video watermarking pipeline for Cloudflare Workers**. Upload a video straight to R2, and
-get back an H.264 MP4 with your logo and/or a per-user text watermark burned in.
+A **self-hostable watermarking pipeline for Cloudflare Workers**. Upload a **video or a photo** straight to
+R2 and get back a web-ready file with your logo and/or a per-user text watermark burned in:
+
+- **Photos** become **WebP**, resized to a sensible maximum edge.
+- **Videos** become **web-optimized H.264 MP4**: capped resolution, frame rate and bitrate, and a size budget,
+  so a 300 MB phone clip turns into something a web page can actually play.
 
 ```
 your backend ──► Worker API ──► presigned PUT ──► R2 (raw/)
@@ -9,6 +13,10 @@ your backend ──► Worker API ──► presigned PUT ──► R2 (raw/)
                     └─► Workflow ──► Container (ffmpeg) ──► R2 (out/) ──► presigned GET
 ```
 
+- **Photo and video from one API.** The encoder looks at the file, not the filename, so the client does not
+  say which it is. Phone-photo rotation (EXIF) is handled the same on every ffmpeg version.
+- **Built for web pages.** Output is small, streams before it finishes downloading (`faststart`), and plays
+  in every current browser. Optional permanent URLs for embedding (`PUBLIC_BASE_URL`).
 - **Direct-to-R2 uploads.** Large files never pass through the Worker.
 - **Durable orchestration.** A Cloudflare Workflow validates, encodes, retries transient failures, and
   stops immediately on bad input.
@@ -28,7 +36,7 @@ your backend ──► Worker API ──► presigned PUT ──► R2 (raw/)
 | You want | Use |
 |---|---|
 | The same logo on every video, no servers | [Cloudflare Stream watermark profiles](https://developers.cloudflare.com/stream/edit-videos/applying-watermarks/) |
-| A **different** watermark per user or session, or text overlays, or a file you own in R2 | **Workmark** |
+| A **different** watermark per user or session, or text overlays, or a file you own in R2, for photos **and** video | **Workmark** |
 | Tamper-resistant forensic marking | A forensic watermarking vendor. Visible overlays deter casual copying; they do not stop a determined attacker. See `docs/SECURITY.md` |
 
 ## Quick start
@@ -77,7 +85,12 @@ curl $URL/v1/jobs/$ID                  -H "Authorization: Bearer $API_KEY" -H "x
 
 # 4. When status is "done", get a short-lived download URL
 curl $URL/v1/jobs/$ID/download         -H "Authorization: Bearer $API_KEY" -H "x-user-id: alice"
+# -> { "kind": "image", "contentType": "image/webp", "url": "https://…", "publicUrl": "https://media.example.com/out/….webp" }
 ```
+
+The same four steps work for a JPEG, PNG, WebP, MP4, MOV and so on. `kind` in the response tells you
+whether you got a photo (`image/webp`) or a video (`video/mp4`). To show the result on a web page, see
+[Using the result on a web page](docs/API.md#using-the-result-on-a-web-page).
 
 Full reference: [`docs/API.md`](docs/API.md).
 

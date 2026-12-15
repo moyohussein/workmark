@@ -11,6 +11,13 @@ have not been confirmed on a live account.
   stub. Includes decoding a frame to confirm the logo is visible, rotated (portrait) video, streaming size
   cap without `Content-Length`, oversized-resolution logos, temp-file cleanup, and the HTTP layer (including
   the "busy" slot being claimed when a request arrives).
+- **Photos:** JPEG/PNG to WebP with downscaling, transparency kept, logo visible, much smaller than the
+  lossless source, and **EXIF orientation correct for all eight values against Pillow's ground truth**
+  (including logo size on rotated photos). SVG, cover-art audio and oversized photos are rejected.
+- **Web-optimized video:** frame-rate cap (60 → 30 fps; 25 fps untouched), bitrate cap by height, and the size
+  budget (a clip that cannot compress comes out under the budget; the VBV buffer slack was a real bug found
+  and fixed by this test), `moov` before `mdat`, High profile at the default preset, stereo AAC, animated
+  GIF → MP4. Faststart is verified on an older ffmpeg, where it is needed; ffmpeg 6.1 does it by default.
 - The encoder suite also passes against a 2018-era static ffmpeg (as well as ffmpeg 6.1), so the filter
   graph does not depend on new ffmpeg features. The container image uses Debian bookworm's ffmpeg 5.1,
   which sits between the two; that exact build was not run.
@@ -63,9 +70,30 @@ have not been confirmed on a live account.
   minute could briefly return `404`. In practice the upload takes longer than that.
 - Results in R2 are not deleted automatically. Configure lifecycle rules.
 
+## Photos
+
+- **HEIC/HEIF/AVIF are not supported** (iPhone "High Efficiency" photos). The Debian ffmpeg in the image does
+  not decode them reliably. Browsers usually convert to JPEG on upload; if yours do not, convert on the client.
+- **Colour profiles are dropped.** The WebP has no ICC profile (verified). Wide-gamut photos (Display P3, common
+  on phones) will look slightly less saturated than the original; sRGB photos are unaffected.
+- EXIF orientation is honoured for **JPEG only**. PNG/WebP files that carry an orientation tag are not rotated.
+- Animated WebP/PNG: first frame only. Animated GIF becomes an MP4 (kind `video`).
+- Output is always lossy WebP (no lossless mode), at most 16383 px on an edge.
+- The photo size limit (`MAX_IMAGE_BYTES`) is applied by the container after it has downloaded and read the
+  file, so an oversized photo is uploaded before it is refused. The API cannot know it is a photo earlier.
+
+## Video
+
+- **Size is steered, not guaranteed.** The size budget is enforced through rate control. Content that is hard
+  to compress or very long clips can exceed it (a warning is logged when it overshoots by more than 25%),
+  and the bitrate never goes below a 250 kbit/s floor.
+- At the fastest presets (`ultrafast`, `superfast`) x264 produces Constrained Baseline instead of High.
+  Both play in browsers; High compresses better.
+
 ## Media
 
-- Output is always a single H.264 + AAC MP4. No HLS/DASH, no multiple renditions.
+- Output is a single H.264 + AAC MP4 (video) or a single WebP (photo). No HLS/DASH, no multiple renditions,
+  no poster frame or thumbnail.
 - Only the first audio track is kept. Subtitles, data tracks and chapters are dropped. Source metadata is stripped.
 - **HDR/HLG/10-bit sources** are converted to 8-bit SDR `yuv420p` without tone mapping, so colours may look
   flat or washed out. Tone mapping is on the roadmap.

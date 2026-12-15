@@ -2,18 +2,20 @@ import { describe, expect, it } from "vitest";
 import { assertAllowedUrl, parseRequest, sanitizeText } from "../src/validate.js";
 
 const options = {
-  maxHeight: 1080,
-  crf: 23,
-  preset: "veryfast",
+  video: { maxHeight: 1080, crf: 24, preset: "veryfast", maxFps: 30, maxBitrateKbps: null, maxOutputBytes: 40_000_000 },
+  image: { maxEdge: 2048, quality: 80 },
   logo: { position: "bottomRight", opacity: 0.6, scale: 0.15 },
   text: { position: "bottomCenter", opacity: 0.35, size: 0.03 },
 };
 const good = {
-  inputUrl: "https://acct.r2.cloudflarestorage.com/b/raw/a.mp4?X-Amz-Signature=x",
-  outputUrl: "https://acct.r2.cloudflarestorage.com/b/out/a.mp4?X-Amz-Signature=y",
+  inputUrl: "https://acct.r2.cloudflarestorage.com/b/raw/a?X-Amz-Signature=x",
+  outputUrls: {
+    video: "https://acct.r2.cloudflarestorage.com/b/out/a.mp4?X-Amz-Signature=y",
+    image: "https://acct.r2.cloudflarestorage.com/b/out/a.webp?X-Amz-Signature=z",
+  },
   text: "ID user-1",
   options,
-  limits: { maxInputBytes: 500_000_000, maxDurationSec: 120 },
+  limits: { maxInputBytes: 500_000_000, maxImageBytes: 25_000_000, maxDurationSec: 120 },
 };
 
 describe("assertAllowedUrl", () => {
@@ -48,13 +50,43 @@ describe("parseRequest", () => {
   it("accepts a valid request", () => {
     expect(parseRequest(good).text).toBe("ID user-1");
   });
+  it("accepts null for every optional cap", () => {
+    const r = parseRequest({
+      ...good,
+      options: { ...options, video: { ...options.video, maxHeight: null, maxFps: null, maxOutputBytes: null }, image: { ...options.image, maxEdge: null } },
+    });
+    expect(r.options.video.maxHeight).toBeNull();
+    expect(r.options.image.maxEdge).toBeNull();
+  });
   it("requires a logo or text", () => {
     expect(() => parseRequest({ ...good, text: undefined })).toThrow(/logoUrl, text/);
   });
-  it("rejects out-of-range options", () => {
-    expect(() => parseRequest({ ...good, options: { ...options, crf: 2 } })).toThrow(/crf/);
-    expect(() => parseRequest({ ...good, options: { ...options, preset: "placebo" } })).toThrow(/preset/);
+  it("requires both output URLs and validates their hosts", () => {
+    expect(() => parseRequest({ ...good, outputUrls: undefined })).toThrow(/outputUrls/);
+    expect(() => parseRequest({ ...good, outputUrls: { video: good.outputUrls.video } })).toThrow(/outputUrls.image/);
+    expect(() => parseRequest({ ...good, outputUrls: { ...good.outputUrls, image: "https://evil.example.com/x" } })).toThrow(/not allowed/);
+  });
+  it("rejects out-of-range video options", () => {
+    const v = (o: object) => ({ ...good, options: { ...options, video: { ...options.video, ...o } } });
+    expect(() => parseRequest(v({ crf: 2 }))).toThrow(/crf/);
+    expect(() => parseRequest(v({ preset: "placebo" }))).toThrow(/preset/);
+    expect(() => parseRequest(v({ maxFps: 500 }))).toThrow(/maxFps/);
+    expect(() => parseRequest(v({ maxBitrateKbps: 5 }))).toThrow(/maxBitrateKbps/);
+    expect(() => parseRequest(v({ maxOutputBytes: 10 }))).toThrow(/maxOutputBytes/);
+  });
+  it("rejects out-of-range image options (WebP is limited to 16383 px)", () => {
+    const i = (o: object) => ({ ...good, options: { ...options, image: { ...options.image, ...o } } });
+    expect(() => parseRequest(i({ quality: 0 }))).toThrow(/quality/);
+    expect(() => parseRequest(i({ quality: 101 }))).toThrow(/quality/);
+    expect(() => parseRequest(i({ maxEdge: 20000 }))).toThrow(/maxEdge/);
+    expect(() => parseRequest(i({ maxEdge: 10 }))).toThrow(/maxEdge/);
+  });
+  it("rejects bad logo positions and missing option groups", () => {
     expect(() => parseRequest({ ...good, options: { ...options, logo: { ...options.logo, position: "nowhere" } } })).toThrow(/position/);
+    expect(() => parseRequest({ ...good, options: { ...options, image: undefined } })).toThrow(/options.image/);
+  });
+  it("requires limits.maxImageBytes", () => {
+    expect(() => parseRequest({ ...good, limits: { maxInputBytes: 1, maxDurationSec: 1 } })).toThrow(/maxImageBytes/);
   });
   it("rejects non-object bodies", () => {
     expect(() => parseRequest(null)).toThrow();

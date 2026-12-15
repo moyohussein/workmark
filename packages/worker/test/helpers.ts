@@ -50,15 +50,41 @@ export class FakeWorkflow {
 
 export const API_KEY = "test-key-0123456789abcdef";
 
-export function makeEnv(over: Partial<Record<string, unknown>> = {}) {
+export class FakeRateLimiter {
+  counts = new Map<string, number>();
+  limitPerWindow: number;
+
+  constructor(limitPerWindow: number = 5) {
+    this.limitPerWindow = limitPerWindow;
+  }
+
+  async limit(opts: { key: string }): Promise<{ success: boolean }> {
+    const count = this.counts.get(opts.key) ?? 0;
+    if (count >= this.limitPerWindow) return { success: false };
+    this.counts.set(opts.key, count + 1);
+    return { success: true };
+  }
+}
+
+export interface MakeEnvOver {
+  UPLOAD_LIMIT?: number;
+  COMPLETE_LIMIT?: number;
+  [key: string]: unknown;
+}
+
+export function makeEnv(over: MakeEnvOver = {}) {
   const kv = new FakeKV();
   const r2 = new FakeR2();
   const wf = new FakeWorkflow();
+  const rl = new FakeRateLimiter(over.UPLOAD_LIMIT ?? 5);
+  const completeRl = new FakeRateLimiter(over.COMPLETE_LIMIT ?? 3);
   const env = {
     VIDEOS: r2,
     JOBS: kv,
     WATERMARK: wf,
     ENCODER: {},
+    UPLOAD_RATE_LIMITER: rl,
+    COMPLETE_RATE_LIMITER: completeRl,
     API_KEY,
     R2_ACCESS_KEY_ID: "AKIDEXAMPLE",
     R2_SECRET_ACCESS_KEY: "secretsecretsecretsecretsecret",
@@ -66,7 +92,7 @@ export function makeEnv(over: Partial<Record<string, unknown>> = {}) {
     R2_BUCKET_NAME: "bucket",
     ...over,
   } as unknown as Env;
-  return { env, kv, r2, wf };
+  return { env, kv, r2, wf, rl, completeRl };
 }
 
 export const authHeaders = (userId = "user-1", key = API_KEY) => ({

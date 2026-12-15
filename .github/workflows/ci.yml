@@ -37,4 +37,6 @@ jobs:
           docker run -d --name enc -p 8080:8080 workmark-encoder:ci
           for i in $(seq 1 20); do curl -fs localhost:8080/health && break || sleep 1; done
           docker exec enc ffmpeg -version | head -1
+          docker exec enc sh -c 'ffmpeg -hide_banner -encoders | grep -E "libx264|libwebp|aac"'
+          docker exec enc ffmpeg -v error -f lavfi -i testsrc=size=64x64 -frames:v 1 -c:v libwebp -f null -
           docker exec enc test -f /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf

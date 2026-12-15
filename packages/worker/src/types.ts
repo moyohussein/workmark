@@ -1,5 +1,5 @@
 // Mirrors packages/encoder/src/types.ts. The encoder re-validates everything it receives;
-// test/contract.test.ts (in the encoder package) fails if these drift apart.
+// packages/encoder/test/contract.test.ts fails if these drift apart.
 export const POSITIONS = [
   "topLeft", "topCenter", "topRight",
   "centerLeft", "center", "centerRight",
@@ -10,10 +10,19 @@ export type Position = (typeof POSITIONS)[number];
 export const PRESETS = ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium"] as const;
 export type Preset = (typeof PRESETS)[number];
 
+/** Decided by the encoder from the file's contents. */
+export type MediaKind = "video" | "image";
+
 export interface Options {
-  maxHeight: number | null;
-  crf: number;
-  preset: Preset;
+  video: {
+    maxHeight: number | null;
+    crf: number;
+    preset: Preset;
+    maxFps: number | null;
+    maxBitrateKbps: number | null;
+    maxOutputBytes: number | null;
+  };
+  image: { maxEdge: number | null; quality: number };
   logo: { position: Position; opacity: number; scale: number };
   text: { position: Position; opacity: number; size: number };
 }
@@ -34,13 +43,23 @@ export interface WorkflowParams {
   text: string;
 }
 
-export type WorkflowResult =
-  | { ok: true; outputBytes: number; width: number; height: number; durationSec: number }
-  | { ok: false; code: string; message: string };
+export interface JobResultInfo {
+  kind: MediaKind;
+  contentType: string;
+  /** Output size in bytes. */
+  outputBytes: number;
+  /** Output dimensions in pixels. */
+  width: number;
+  height: number;
+  /** Videos only. */
+  durationSec?: number;
+}
+
+export type WorkflowResult = ({ ok: true } & JobResultInfo) | { ok: false; code: string; message: string };
 
 export interface JobView {
   id: string;
   status: JobStatus;
-  result?: { outputBytes: number; width: number; height: number; durationSec: number };
+  result?: JobResultInfo;
   error?: { code: string; message: string };
 }

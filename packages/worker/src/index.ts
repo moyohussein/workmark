@@ -3,6 +3,7 @@ import { ConfigError, loadConfig } from "./config";
 import type { Env } from "./env";
 import { apiError, json, readJson } from "./http";
 import { inputKey, jobKvKey, outputKey, UUID } from "./keys";
+import { allowUpload } from "./ratelimit";
 import { presign } from "./presign";
 import { toJobView } from "./status";
 import { renderTemplate } from "./text";
@@ -50,6 +51,14 @@ async function handle(req: Request, env: Env): Promise<Response> {
 
   // POST /v1/uploads  -> create a job and a presigned upload URL
   if (req.method === "POST" && path === "/v1/uploads") {
+    if (!await allowUpload(env.UPLOAD_RATE_LIMITER, who.userId)) {
+      return json(
+        { error: { code: "rate_limit_exceeded", message: "Too many upload requests. Retry after 60 s." } },
+        429,
+        { "Retry-After": "60" },
+      );
+    }
+
     const body = await readJson(req);
     if (body.text !== undefined && typeof body.text !== "string") {
       return apiError(400, "invalid_text", "text must be a string.");
@@ -82,6 +91,14 @@ async function handle(req: Request, env: Env): Promise<Response> {
 
     // POST /v1/jobs/:id/complete -> verify upload, start the workflow (idempotent)
     if (req.method === "POST" && action === "complete") {
+      if (!await allowUpload(env.COMPLETE_RATE_LIMITER, who.userId)) {
+        return json(
+          { error: { code: "rate_limit_exceeded", message: "Too many encode requests. Retry after 60 s." } },
+          429,
+          { "Retry-After": "60" },
+        );
+      }
+
       const head = await env.VIDEOS.head(inputKey(id));
       if (!head) return apiError(409, "upload_missing", "No uploaded file found. PUT the video to the upload URL first.");
       if (head.size > cfg.maxUploadBytes) {
@@ -102,9 +119,18 @@ async function handle(req: Request, env: Env): Promise<Response> {
     // GET /v1/jobs/:id/download -> short-lived presigned URL
     if (req.method === "GET" && action === "download") {
       const view = await viewFor(env, rec);
-      if (view.status !== "done") return apiError(409, "not_ready", `Job is ${view.status}.`);
-      const downloadUrl = await presign(env, "GET", outputKey(id), cfg.presignTtlSec);
-      return json({ id, url: downloadUrl, expiresInSec: cfg.presignTtlSec, contentType: "video/mp4" });
+      if (view.status !== "done" || !view.result) return apiError(409, "not_ready", `Job is ${view.status}.`);
+      const { kind, contentType } = view.result;
+      const key = outputKey(id, kind);
+      return json({
+        id,
+        kind,
+        contentType,
+        url: await presign(env, "GET", key, cfg.presignTtlSec),
+        expiresInSec: cfg.presignTtlSec,
+        // Permanent address for embedding on a web page (only when PUBLIC_BASE_URL is configured).
+        ...(cfg.publicBaseUrl ? { publicUrl: `${cfg.publicBaseUrl}/${key}` } : {}),
+      });
     }
   }
 

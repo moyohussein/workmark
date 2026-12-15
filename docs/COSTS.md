@@ -29,6 +29,15 @@ Example: a job that keeps 2 vCPUs busy for 3 minutes is 2 × 180 × 0.00002 ≈ 
 included allowance. Add memory and disk for the provisioned time from the pricing page. Rough rule: small
 clips cost a few cents or less each at list price; the included allowance covers dozens of them per month.
 
+## Photos are cheap, video is not
+
+A photo encode takes a second or two of CPU, so photos cost a small fraction of a video and are dominated by the
+container start-up. The per-job cold start (booting the instance) matters more for photos than the encode itself.
+If you process mostly photos, a warm pool (on the roadmap) would cut latency more than cost.
+
+The video size budget also lowers your storage and delivery costs: smaller outputs mean less R2 storage and
+less bandwidth when you serve them.
+
 ## Measure, do not guess
 
 Encode time depends on resolution × duration, codec, and `WM_PRESET`. To get your real numbers:
